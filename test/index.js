@@ -1,5 +1,6 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
 const { rangeToEquation, rangeToInterval, textToRange } = require('..');
-const test = require('ava');
 
 [
     // Invalid input
@@ -89,19 +90,78 @@ const test = require('ava');
         name: 'using OR'
     },
     { input: '>3 and <6', interval: '(3,6)', name: 'using AND' },
-    { input: '>=1   <=3', interval: '[1,3]', name: 'multiple spaces' }
+    { input: '>=1   <=3', interval: '[1,3]', name: 'multiple spaces' },
+    { input: '1-5\n8', interval: '[1,5], 8', name: 'line breaks' },
+    { input: '-1 - -5', interval: '[-5,-1]', name: 'reversed negatives' },
+    { input: '[5,1)', interval: '(1,5]', name: 'reversed interval' },
+    { input: '1-5, 3-8', interval: '[1,5], [3,8]', name: 'overlaps stay' },
+    { input: '1-5 & 3-8', interval: '[3,5]', name: 'AND of overlaps' },
+    { input: '3-8 & 1-5', interval: '[3,5]', name: 'AND, lower second' },
+    { input: '>1 & <5 & <3', interval: '(1,3)', name: 'several ANDs' },
+    { input: '>1 & <5, 8', interval: '(1,5), 8', name: 'AND before OR' },
+    { input: '>1 & >=1', interval: '(1,Infinity]', name: 'AND, same min' },
+    { input: '<=1 & <1', interval: '[-Infinity,1)', name: 'AND, same max' },
+    { input: '>=1 >1 <=9 <9', interval: '(1,9)', name: 'strictest wins' },
+    { input: '1 = x = 1', interval: '1', name: 'equation with equals' },
+    { input: '5 < x < 1', interval: null, name: 'conflicting equation' },
+    { input: '1 -2', interval: '1, -2', name: 'number then negative' },
+    { input: '>1 <5,6>', interval: '(1,Infinity], (5,6)', name: 'both < uses' },
+    { input: '4...07', interval: '[0.07,4]', name: 'dots then decimal' },
+    {
+        input: '1-999999999',
+        interval: '[1,999999999]',
+        name: 'huge ranges are not expanded'
+    },
+
+    // Open-ended or incomplete input
+    { input: '1-', interval: null, name: 'missing end' },
+    { input: '1,', interval: null, name: 'trailing separator' },
+    { input: '1,,2', interval: null, name: 'empty list item' },
+    { input: '1e5', interval: null, name: 'exponents are not supported' },
+    { input: NaN, interval: null, name: 'NaN' },
+
+    // A conflicting range anywhere makes everything invalid
+    { input: '>3 <2, 1', interval: null, name: 'conflict first in list' },
+    { input: '1, >3 <2, 4', interval: null, name: 'conflict inside list' },
+    { input: '1, >3 <2', interval: null, name: 'conflict last in list' },
+    { input: '1 and 3, 4', interval: null, name: 'conflicting AND in list' }
 ].forEach(scenario => {
-    test(scenario.name || `parses: ${JSON.stringify(scenario.input)}`, t => {
+    test(scenario.name || `parses: ${JSON.stringify(scenario.input)}`, () => {
         const range = textToRange(scenario.input);
         const equation = rangeToEquation(range);
         const interval = rangeToInterval(range);
 
         if ('equation' in scenario) {
-            t.is(equation, scenario.equation);
+            assert.equal(equation, scenario.equation);
         }
 
         if ('interval' in scenario) {
-            t.is(interval, scenario.interval);
+            assert.equal(interval, scenario.interval);
         }
     });
+});
+
+test('formats that do not include a range', () => {
+    assert.equal(rangeToEquation('1'), null);
+    assert.equal(rangeToInterval('1'), null);
+});
+
+// These took exponential time. With 5000 repeats they would never finish.
+for (const [name, text] of [
+    ['equations', '>1 '],
+    ['numbers or ranges', '1 -'],
+    ['equations or intervals', '<1 <2,3> ']
+]) {
+    test(`fails quickly for invalid input: ${name}`, { timeout: 10000 }, () => {
+        const start = Date.now();
+        assert.equal(textToRange(`${text.repeat(30)}!`), null);
+        assert.ok(Date.now() - start < 1000);
+        assert.equal(textToRange(`${text.repeat(5000)}!`), null);
+    });
+}
+
+test('parses long lists', () => {
+    const numbers = Array.from({ length: 20000 }, (_, i) => i);
+    const range = textToRange(numbers.join(','));
+    assert.deepEqual(range.or.map(r => r.min), numbers);
 });

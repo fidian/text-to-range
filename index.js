@@ -121,7 +121,7 @@ function makeRange(minInclusive, min, max, maxInclusive) {
 }
 
 function combineRanges(a, b) {
-    if (a === null || b === null || a.or || b.or) {
+    if (a === null || b === null) {
         return null;
     }
 
@@ -147,10 +147,120 @@ function combineRanges(a, b) {
     return makeRangeSimple(minInclusive, min, max, maxInclusive);
 }
 
-function or(list) {
-    return {
-        or: list
-    };
+// Matches at an exact position; returns the end of the match or -1.
+function matchEnd(name, input, position) {
+    const regExp = stickyPatterns[name];
+    regExp.lastIndex = position;
+
+    return regExp.test(input) ? regExp.lastIndex : -1;
+}
+
+// Splits the input into lists of parts. Parts in the same list are joined with
+// "and" while the lists themselves are joined with "or". Returns null when the
+// input does not follow the grammar.
+//
+// Some input is ambiguous. "1 -2" could be two numbers or a range and
+// "<1 <2,3>" has two different uses of "<". A single regular expression for
+// the whole input needs exponential time to try every combination, so this
+// works from the end of the input to the beginning and remembers what can be
+// parsed from each position. The first option that works is the one used.
+function splitInput(input) {
+    // What was found when a part starts at a position. Each entry has the end
+    // of that part, the next entry, and if the next entry starts a new list.
+    const parts = [];
+
+    // Same, but only for when the part is an equation.
+    const equations = [];
+
+    function finishPart(start, end) {
+        const and = matchEnd('combineAndWs', input, end);
+
+        if (parts[and]) {
+            return { start, end, next: parts[and], newList: false };
+        }
+
+        const or = matchEnd('combineOrWs', input, end);
+
+        if (parts[or]) {
+            return { start, end, next: parts[or], newList: true };
+        }
+
+        if (matchEnd('inputEnd', input, end) !== -1) {
+            return { start, end, next: null, newList: false };
+        }
+
+        return null;
+    }
+
+    function parseSimple(name, start) {
+        const end = matchEnd(name, input, start);
+
+        return end === -1 ? null : finishPart(start, end);
+    }
+
+    // Equations are able to have several comparisons, like ">1 <3".
+    function parseEquation(start) {
+        const end = matchEnd('simpleEquation', input, start);
+
+        if (end === -1) {
+            return null;
+        }
+
+        const more = equations[matchEnd('ws', input, end)];
+
+        if (more) {
+            return {
+                start,
+                end: more.end,
+                next: more.next,
+                newList: more.newList
+            };
+        }
+
+        return finishPart(start, end);
+    }
+
+    for (let start = input.length - 1; start >= 0; start -= 1) {
+        // Nothing starts in the middle of a number. Skipping these avoids
+        // scanning long numbers repeatedly.
+        if (start === 0 || !/[-\d.][\d.]/.test(input.substr(start - 1, 2))) {
+            equations[start] = parseEquation(start);
+            parts[start] =
+                parseSimple('number', start) ||
+                parseSimple('numberRange', start) ||
+                equations[start] ||
+                parseSimple('equationRange', start) ||
+                parseSimple('interval', start);
+        }
+    }
+
+    if (!parts[0]) {
+        return null;
+    }
+
+    const lists = [[]];
+
+    for (let part = parts[0]; part; part = part.next) {
+        lists[lists.length - 1].push(input.slice(part.start, part.end));
+
+        if (part.newList) {
+            lists.push([]);
+        }
+    }
+
+    return lists;
+}
+
+function parsePart(input) {
+    for (const i of allowedFormats) {
+        const matches = input.match(i.regExp);
+
+        if (matches) {
+            return i.handler(matches);
+        }
+    }
+
+    return null;
 }
 
 function textToRange(input) {
@@ -162,21 +272,20 @@ function textToRange(input) {
         return null;
     }
 
-    input = input.replace(/  +/g, ' ').trim();
+    const lists = splitInput(input.replace(/  +/g, ' ').trim());
 
-    for (const i of allowedFormats) {
-        const matches = input.match(i.regExp);
-
-        if (matches) {
-            const result = i.handler(matches);
-
-            if (result) {
-                return result;
-            }
-        }
+    if (!lists) {
+        return null;
     }
 
-    return null;
+    const ranges = lists.map(list => list.map(parsePart).reduce(combineRanges));
+
+    // One conflicting range, such as ">3 <2", makes the whole input invalid.
+    if (ranges.includes(null)) {
+        return null;
+    }
+
+    return ranges.length > 1 ? { or: ranges } : ranges[0];
 }
 
 addPattern('space', '\\s');
@@ -223,50 +332,28 @@ addPattern(
     '({{intervalStart}}){{ws}}({{number}}){{ws}}{{intervalSeparator}}{{ws}}({{number}}){{ws}}({{intervalEnd}})'
 );
 
-addPattern('anything', '(?:{{number}}|{{numberRange}}|{{equation}}|{{equationRange}}|{{interval}})');
-addPattern('anythingList', '{{anything}}(?:{{combineAndWs}}{{anything}})*');
-addPattern(
-    'matchAnythingCombined',
-    '({{anythingList}})((?:{{combineOrWs}}{{anythingList}})*)'
-);
+addPattern('inputEnd', '{{ws}}$');
+
+const stickyPatterns = {};
+
+for (const name of [
+    'combineAndWs',
+    'combineOrWs',
+    'equationRange',
+    'inputEnd',
+    'interval',
+    'number',
+    'numberRange',
+    'simpleEquation',
+    'ws'
+]) {
+    // A range must not stop in the middle of a number, so "4...07" is "4" to
+    // ".07" instead of "4" to "0" followed by an unexpected "7".
+    const suffix = name === 'numberRange' ? '(?![\\d.])' : '';
+    stickyPatterns[name] = new RegExp(patterns[name].source + suffix, 'iy');
+}
 
 const allowedFormats = [
-    {
-        pattern: '{{matchAnythingCombined}}',
-        handler: m => {
-            // Some formats hit this pattern but don't have the second clause.
-            // Can't make second clause mandatory otherwise those patterns fail.
-            // For example, equation wants spaces between terms and would be parsed
-            // as two equations instead of a single equation if matchAnythingCombined
-            // changes the * near the end to a +.
-            if (!m[2]) {
-                return null;
-            }
-
-            const first = textToRange(m[1]);
-            const unhandledInput = m[2].replace(patterns.combineOrWs, '');
-            const rest = textToRange(unhandledInput);
-
-            if (!rest) {
-                return null;
-            }
-
-            if (rest.or) {
-                return or([first, ...rest.or]);
-            }
-
-            return or([first, rest]);
-        }
-    },
-    {
-        pattern: '({{anything}}){{combineAndWs}}({{anythingList}})',
-        handler: m => {
-            const first = textToRange(m[1]);
-            const rest = textToRange(m[2]);
-
-            return combineRanges(first, rest);
-        }
-    },
     {
         pattern: '({{number}})',
         handler: m => {
@@ -309,7 +396,7 @@ const allowedFormats = [
                     setMaximum,
                     setMinimum
                 );
-                input = input.replace(matches[0], '');
+                input = input.slice(matches[0].length);
                 matches = input.match(patterns.matchSimpleEquationAnchored);
             }
 

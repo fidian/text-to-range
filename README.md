@@ -1,61 +1,47 @@
 Text To Range
 =============
 
-Parse text range descriptions into objects with numerical ranges. It can handle many different formats of ranges and provides the results as a structured object.
+Parse text such as `1-5, >8` into objects with numeric minimums and maximums. Many range formats are understood, and the objects can be converted back to text.
 
-Examples:
+There are no dependencies and it also works in browsers when bundled. TypeScript definitions are included.
+
+
+Usage
+-----
+
+    npm install text-to-range
+
+Import what you need. `require('text-to-range')` works as well.
 
     import { rangeToEquation, rangeToInterval, textToRange } from 'text-to-range';
 
-    const example1 = textToRange('<10 >7'));
-    console.log(example1);
-
+    const single = textToRange('<10 >7');
+    console.log(single);
     // { minInclusive: false, min: 7, max: 10, maxInclusive: false }
 
-    console.log(rangeToEquation(example1));
+    console.log(rangeToEquation(single));
+    // >7 <10
 
-    // <7 >10
+    console.log(rangeToInterval(single));
+    // (7,10)
 
-    const example2 = textToRange('2 <= x <= 100');
-    console.log(example2);
-
-    // { minInclusive: true, min: 2, max: 100, maxInclusive: true }
-
-    console.log(rangeToInterval(example2));
-
-    // [2,100]
-
-    const example3 = textToRange('1, 4.5 to 8, [12,14), 19-22.18');
-    console.log(example3);
-
+    const list = textToRange('1, 4.5 to 8, [12,14)');
+    console.log(list);
     // {
     //   or: [
     //     { minInclusive: true, min: 1, max: 1, maxInclusive: true },
     //     { minInclusive: true, min: 4.5, max: 8, maxInclusive: true },
-    //     { minInclusive: true, min: 12, max: 14, maxInclusive: false },
-    //     { minInclusive: true, min: 19, max: 22.18, maxInclusive: true }
+    //     { minInclusive: true, min: 12, max: 14, maxInclusive: false }
     //   ]
     // }
 
-    console.log(rangeToEquation(example3));
+    console.log(rangeToEquation(list));
+    // 1, >=4.5 <=8, >=12 <14
 
-    // 1, >=4.5 <=8, >=12 <14, >=19 <=22.18
+    console.log(rangeToInterval(list));
+    // 1, [4.5,8], [12,14)
 
-    console.log(rangeToInterval(example3));
-
-    // 1, [4.5,8], [12,14), [19,22.18]
-
-
-Using the Library
------------------
-
-This is a typical `npm` library. Run `npm install text-to-range` and then include it in your project.
-
-    import { rangeToEquation, rangeToInterval, textToRange } from 'text-to-range';
-
-From there, it's a matter of calling `textToRange` to create a range object or use another exported function to convert the range to a string.
-
-This module could run in a browser. It has no dependencies. I'd recommend making sure you bundle it using Webpack or a similar tool. Also, it relies heavily on regular expressions, so the browser's really needs to support them. There are several sample in the tests that you could use in a browser to ensure that the functionality is operating as expected.
+`textToRange()` accepts a string or a number and returns `null` when the input is not understood. Check for `null` before using the result.
 
 
 Object Format
@@ -101,37 +87,29 @@ This is a pretty flexible library and it supports a wide range of range specific
 * Open intervals with mixed up markers: `(1,2> <3,4}, {5,7[, ]7,8)`
 * Mixed open/close intervals using any delimiters: `(1,2] [3,4)`
 
-Reversed ranges are also supported, so one can use `9 to 5` and get `[5,9]`. If there is a problem parsing the ranges or no ranges are found, `null` is returned. If the range is conflicting as with `>1 <1` then `null` is returned. When an octal number is presented, such a `012`, then `null` is returned.
+Reversed ranges are also supported, so `9 to 5` is the same as `5 to 9`.
 
-Joining ranges can use several different delimiters. Any of the above ranges can be joined, so formats like `1 to 5, [6,9]` is perfectly acceptable.
+Any of these can be joined, such as `1 to 5, [6,9]`.
 
-* Spaces
-* Some punctuation: `,` `;`
-* Text: `and` `or`
-* Symbols that represent "and" or "or": `+` `|` `||` `&` `&&`
+* To match any of the ranges, use spaces, `,`, `;`, `or`, `|` or `||`. This makes a joined range. Ranges are kept as written; they are not sorted and overlaps are not merged.
+* To match all of the ranges, use `and`, `&`, `&&` or `+`. This makes the overlap: `1-5 and 3-8` is `[3,5]`.
+
+`null` is returned for anything else, including these.
+
+* Conflicting ranges, like `>1 <1`, even when only one range in a list conflicts.
+* Numbers with a leading zero (`012`) or an exponent (`1e5`).
+* Ranges with a missing side, like `5-`. Use `>=5` or `5-*` instead.
+
+Ranges are only described, never expanded to a list of numbers, so `1-999999999` is as cheap as `1-2`. Values are JavaScript numbers; integers beyond `Number.MAX_SAFE_INTEGER` lose precision.
 
 
-Converting To A String
-----------------------
+Development
+-----------
 
-Once a range is parsed, the conversion back to a standard string is fairly straightforward. Use the methods `rangeToEquation()` or `rangeToInterval` to get a format you prefer.
+Run `npm test` for the tests and linter, or `npm run coverage` for code coverage.
 
-    import { rangeToEquation, rangeToInterval, textToRange } from 'text-to-range';
-    const example4 = textToRange('1, 2.2 to 3.3, (4, 5)');
-    console.log(example4);
 
-    // {
-    //   or: [
-    //     { minInclusive: true, min: 1, max: 1, maxInclusive: true },
-    //     { minInclusive: true, min: 2.2, max: 3.3, maxInclusive: true },
-    //     { minInclusive: false, min: 4, max: 5, maxInclusive: false }
-    //   ]
-    // }
+License
+-------
 
-    console.log(rangeToEquation(example4));
-
-    // 1, >=2.2 <=3.3, >4 <5
-
-    console.log(rangeToInterval(example4));
-
-    // 1, [2.2,3.3], (4,5)
+[MIT](LICENSE.md)
