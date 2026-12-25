@@ -33,8 +33,19 @@ function addPattern(name, pattern) {
     patterns[name] = createRegExp(pattern);
 }
 
+// Changes the text of a number or infinity into a number.
+function toNumber(text) {
+    if (patterns.infinity.test(text)) {
+        return /^-/.test(text)
+            ? Number.NEGATIVE_INFINITY
+            : Number.POSITIVE_INFINITY;
+    }
+
+    return +text;
+}
+
 function setMinimum(range, number, inclusive) {
-    number = +number;
+    number = toNumber(number);
 
     if (range.min < number) {
         range.min = number;
@@ -45,7 +56,7 @@ function setMinimum(range, number, inclusive) {
 }
 
 function setMaximum(range, number, inclusive) {
-    number = +number;
+    number = toNumber(number);
 
     if (range.max > number) {
         range.max = number;
@@ -73,7 +84,10 @@ function comparison(operator, number, range, lt, gt) {
 function rangeIsValid(range) {
     return (
         range.min < range.max ||
-        (range.min === range.max && range.minInclusive && range.maxInclusive)
+        (range.min === range.max &&
+            range.minInclusive &&
+            range.maxInclusive &&
+            Number.isFinite(range.min))
     );
 }
 
@@ -93,16 +107,17 @@ function makeRangeSimple(minInclusive, min, max, maxInclusive) {
 }
 
 function makeRange(minInclusive, min, max, maxInclusive) {
-    if (patterns.infinityAnchored.test(min)) {
-        min = Number.NEGATIVE_INFINITY;
-    } else {
-        min = +min;
-    }
+    min = patterns.unlimited.test(min)
+        ? Number.NEGATIVE_INFINITY
+        : toNumber(min);
+    max = patterns.unlimited.test(max)
+        ? Number.POSITIVE_INFINITY
+        : toNumber(max);
 
-    if (patterns.infinityAnchored.test(max)) {
-        max = Number.POSITIVE_INFINITY;
-    } else {
-        max = +max;
+    // Nothing starts at the top or ends at the bottom. These are probably
+    // mistakes, so they are not treated as a reversed range.
+    if (min === Number.POSITIVE_INFINITY || max === Number.NEGATIVE_INFINITY) {
+        return null;
     }
 
     minInclusive = !!minInclusive;
@@ -164,7 +179,10 @@ function matchEnd(name, input, position) {
 // the whole input needs exponential time to try every combination, so this
 // works from the end of the input to the beginning and remembers what can be
 // parsed from each position. The first option that works is the one used.
-function splitInput(input) {
+//
+// "5<x" is only understood when allowReversed is set. "<1,2> x 3-4" is an
+// interval and a range, but could also be "<1", "2> x" and "3-4".
+function splitInput(input, allowReversed) {
     // What was found when a part starts at a position. Each entry has the end
     // of that part, the next entry, and if the next entry starts a new list.
     const parts = [];
@@ -199,8 +217,8 @@ function splitInput(input) {
     }
 
     // Equations are able to have several comparisons, like ">1 <3".
-    function parseEquation(start) {
-        const end = matchEnd('simpleEquation', input, start);
+    function parseEquation(name, start) {
+        const end = matchEnd(name, input, start);
 
         if (end === -1) {
             return null;
@@ -224,10 +242,13 @@ function splitInput(input) {
         // Nothing starts in the middle of a number. Skipping these avoids
         // scanning long numbers repeatedly.
         if (start === 0 || !/[-\d.][\d.]/.test(input.substr(start - 1, 2))) {
-            equations[start] = parseEquation(start);
+            equations[start] =
+                parseEquation('simpleEquation', start) ||
+                (allowReversed && parseEquation('reversedEquation', start));
             parts[start] =
                 parseSimple('number', start) ||
                 parseSimple('numberRange', start) ||
+                (allowReversed && parseSimple('interval', start)) ||
                 equations[start] ||
                 parseSimple('equationRange', start) ||
                 parseSimple('interval', start);
@@ -272,7 +293,9 @@ function textToRange(input) {
         return null;
     }
 
-    const lists = splitInput(input.replace(/  +/g, ' ').trim());
+    input = input.replace(/  +/g, ' ').trim();
+
+    const lists = splitInput(input, false) || splitInput(input, true);
 
     if (!lists) {
         return null;
@@ -292,44 +315,52 @@ addPattern('space', '\\s');
 addPattern('ws', '{{space}}?');
 addPattern('digit', '\\d');
 addPattern('integer', '[1-9]{{digit}}*|0');
-addPattern('number', '-?(?:(?:{{integer}})(?:\\.{{digit}}*)?|\\.{{digit}}+)');
-addPattern('infinity', '(?:\\*|\\$|(?:-{{ws}})?inf(?:inity)?)');
-addPattern('infinityAnchored', '^{{infinity}}$');
+addPattern('number', '-?(?:(?:{{integer}})(?:\\.{{digit}}*)?|\\.{{digit}}+)(?:e[-+]?{{digit}}+)?');
+addPattern('unlimited', '[*$]');
+addPattern('infinity', '(?:-{{ws}})?inf(?:inity)?');
+addPattern('limit', '(?:{{number}}|{{infinity}})');
 
 addPattern('range', '{{ws}}(?:to|:|-|\\.\\.+|~){{ws}}');
 addPattern('combineAnd', '(?:&&|&|\\+|and)');
 addPattern('combineAndWs', '(?:{{ws}}{{combineAnd}}{{ws}})');
 addPattern('combineOr', '(?:,|;|or|\\|\\||\\|)');
 addPattern('combineOrWs', '(?:{{ws}}{{combineOr}}{{ws}}|{{space}}+)');
-addPattern('rangeEnd', '(?:x{{ws}})?(?:{{number}}|{{infinity}})');
+addPattern('rangeEnd', '(?:x{{ws}})?(?:{{limit}}|{{unlimited}})');
 addPattern('numberRange', '{{rangeEnd}}{{range}}{{rangeEnd}}');
 addPattern('matchNumberRange', '({{rangeEnd}}){{range}}({{rangeEnd}})');
 addPattern('comparison', '(?:<=|>=|==|=<|=>|<|>|=)');
-addPattern('simpleEquation', '{{comparison}}{{ws}}{{number}}');
+addPattern('simpleEquation', '(?:x{{ws}})?{{comparison}}{{ws}}{{limit}}');
 addPattern(
     'matchSimpleEquationAnchored',
-    '^{{ws}}({{comparison}}){{ws}}({{number}})'
+    '^{{ws}}(?:x{{ws}})?({{comparison}}){{ws}}({{limit}})'
 );
-addPattern('equation', '{{simpleEquation}}(?:{{ws}}{{simpleEquation}})*');
-addPattern('equationVariableWs', '{{ws}}[a-z]*{{ws}}');
+addPattern('reversedEquation', '{{limit}}{{ws}}{{comparison}}{{ws}}x');
+addPattern(
+    'matchReversedEquationAnchored',
+    '^{{ws}}({{limit}}){{ws}}({{comparison}}){{ws}}x'
+);
+addPattern('anyEquation', '(?:{{simpleEquation}}|{{reversedEquation}})');
+addPattern('equation', '{{anyEquation}}(?:{{ws}}{{anyEquation}})*');
+// Not empty, otherwise "1<=5" is seen as 1 < (nothing) = 5.
+addPattern('equationVariableWs', '(?:{{ws}}[a-z]+{{ws}}|{{space}}{{ws}})');
 addPattern(
     'equationRange',
-    '{{number}}{{ws}}{{comparison}}{{equationVariableWs}}{{comparison}}{{ws}}{{number}}'
+    '{{limit}}{{ws}}{{comparison}}{{equationVariableWs}}{{comparison}}{{ws}}{{limit}}'
 );
 addPattern(
     'matchEquationRange',
-    '({{number}}){{ws}}({{comparison}}){{equationVariableWs}}({{comparison}}){{ws}}({{number}})'
+    '({{limit}}){{ws}}({{comparison}}){{equationVariableWs}}({{comparison}}){{ws}}({{limit}})'
 );
 addPattern('intervalStart', '(?:\\{|\\(|\\[|<|\\])');
 addPattern('intervalEnd', '(?:\\}|\\)|\\]|>|\\[)');
 addPattern('intervalSeparator', '(?:,|;|:)');
 addPattern(
     'interval',
-    '{{intervalStart}}{{ws}}{{number}}{{ws}}{{intervalSeparator}}{{ws}}{{number}}{{ws}}{{intervalEnd}}'
+    '{{intervalStart}}{{ws}}{{limit}}{{ws}}{{intervalSeparator}}{{ws}}{{limit}}{{ws}}{{intervalEnd}}'
 );
 addPattern(
     'matchInterval',
-    '({{intervalStart}}){{ws}}({{number}}){{ws}}{{intervalSeparator}}{{ws}}({{number}}){{ws}}({{intervalEnd}})'
+    '({{intervalStart}}){{ws}}({{limit}}){{ws}}{{intervalSeparator}}{{ws}}({{limit}}){{ws}}({{intervalEnd}})'
 );
 
 addPattern('inputEnd', '{{ws}}$');
@@ -344,6 +375,7 @@ for (const name of [
     'interval',
     'number',
     'numberRange',
+    'reversedEquation',
     'simpleEquation',
     'ws'
 ]) {
@@ -369,16 +401,23 @@ const allowedFormats = [
             let max = m[2];
 
             if (min.charAt(0).toLowerCase() === 'x') {
-                min = min.substr(1);
+                min = min.substr(1).trim();
                 minInclusive = false;
             }
 
             if (max.charAt(0).toLowerCase() === 'x') {
-                max = max.substr(1);
+                max = max.substr(1).trim();
                 maxInclusive = false;
             }
 
             return makeRange(minInclusive, min, max, maxInclusive);
+        }
+    },
+    // Before equations, which are slow to rule out for "<999...,5>".
+    {
+        pattern: '{{matchInterval}}',
+        handler: m => {
+            return makeRange(m[1] === '[', m[2], m[3], m[4] === ']');
         }
     },
     {
@@ -386,18 +425,32 @@ const allowedFormats = [
         handler: m => {
             let input = m[0];
             const range = blankRange();
-            let matches = input.match(patterns.matchSimpleEquationAnchored);
 
-            while (matches) {
-                comparison(
-                    matches[1],
-                    matches[2],
-                    range,
-                    setMaximum,
-                    setMinimum
-                );
+            while (input) {
+                let matches = input.match(patterns.matchSimpleEquationAnchored);
+
+                if (matches) {
+                    comparison(
+                        matches[1],
+                        matches[2],
+                        range,
+                        setMaximum,
+                        setMinimum
+                    );
+                } else {
+                    matches = input.match(
+                        patterns.matchReversedEquationAnchored
+                    );
+                    comparison(
+                        matches[2],
+                        matches[1],
+                        range,
+                        setMinimum,
+                        setMaximum
+                    );
+                }
+
                 input = input.slice(matches[0].length);
-                matches = input.match(patterns.matchSimpleEquationAnchored);
             }
 
             if (rangeIsValid(range)) {
@@ -421,17 +474,17 @@ const allowedFormats = [
 
             return null;
         }
-    },
-    {
-        pattern: '{{matchInterval}}',
-        handler: m => {
-            return makeRange(m[1] === '[', m[2], m[3], m[4] === ']');
-        }
     }
 ];
 
 for (const item of allowedFormats) {
     item.regExp = createRegExp(`^{{ws}}${item.pattern}{{ws}}$`);
+}
+
+
+// Equations use the short name for infinity.
+function toEquationNumber(number) {
+    return number.toString().replace('Infinity', 'inf');
 }
 
 
@@ -453,14 +506,14 @@ function rangeToEquation(range) {
     const result = [];
 
     if (!range.minInclusive || range.min !== Number.NEGATIVE_INFINITY) {
-        result.push((range.minInclusive ? '>=' : '>') + range.min.toString());
+        result.push((range.minInclusive ? '>=' : '>') + toEquationNumber(range.min));
     }
 
     if (!range.maxInclusive || range.max !== Number.POSITIVE_INFINITY) {
-        result.push((range.maxInclusive ? '<=' : '<') + range.max.toString());
+        result.push((range.maxInclusive ? '<=' : '<') + toEquationNumber(range.max));
     }
 
-    return result.join(' ');
+    return result.join(' ') || '-inf <= x <= inf';
 }
 
 
